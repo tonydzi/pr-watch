@@ -17,6 +17,9 @@ operator's policies or lets you install anything on your own.
    as often as you like.
 3. **The ledger self-heals across machines**: the tick auto-discovers your open PRs via
    `gh search prs --author`, so a PR opened from another machine still lands in it.
+   Issue discovery via `gh search issues --author` is opt-in (`"sync_issues": true`)
+   because additional positions cost API calls on every tick. Queries that reach
+   the 100-result limit warn that results may be truncated.
 4. **Deliberate non-goals**: deleted comments and other exotic transitions are out of
    scope. One file, stdlib only, needs just the `gh` CLI, zero LLM calls.
 

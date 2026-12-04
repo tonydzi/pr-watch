@@ -8,7 +8,7 @@ A tiny tool that tells you every morning which of your pull requests and issues 
 ## Quick start
 1. Install the [GitHub CLI](https://cli.github.com/) and run `gh auth login`.
 2. Save `{"authors": ["your-github-login"], "grave_days": 3, "alert_cmd": "", "prs": []}` as `.pr_watch.json` in your home folder (`~/.pr_watch.json`; on Windows `C:/Users/<you>/.pr_watch.json`).
-3. Run `python3 pr_watch.py --sync` (finds your open PRs), then `python3 pr_watch.py` once (takes a snapshot of each; writes `~/.pr_watch_state`), then `python3 pr_watch.py --digest`. On Windows use `python` if `python3` opens the Microsoft Store.
+3. Run `python3 pr_watch.py --sync` (finds your open PRs; also issues if you add `"sync_issues": true` to the config), then `python3 pr_watch.py` once (takes a snapshot of each; writes `~/.pr_watch_state`), then `python3 pr_watch.py --digest`. On Windows use `python` if `python3` opens the Microsoft Store.
 
 **Done when:** the digest prints a line like `harvest <date> - N positions in the ledger` with N above 0, and lists your open PRs. If you run `--digest` before the snapshot step, each PR shows `no snapshot yet - run a tick first`; if N is 0, nothing is being watched yet.
 
@@ -37,6 +37,7 @@ Config is JSON. Lookup order, first found wins: `$PR_WATCH_CONFIG`, `./pr_watch.
 { "authors": ["<human's github login>"], "grave_days": 3, "alert_cmd": "", "prs": [] }
 ```
 - `alert_cmd`: a shell command that reads the alert text on stdin. Empty means print to stdout. Only set it to something the human named.
+- `sync_issues`: defaults to `false`. Set it to `true` to also discover open issues by the configured authors. This adds a search per author and several API calls per additional position on every tick.
 - Optional: register one thread by hand with `python3 pr_watch.py --add <pr-or-issue-url> --note "text"`.
 - Optional nightly run (ask first): `python3 pr_watch.py` for the tick, `python3 pr_watch.py --digest --send` for the morning digest.
 - For cron, `GH_TOKEN` should be a read-only token that the human provides. Never write it into a file in a repo.
@@ -48,7 +49,7 @@ python3 pr_watch.py --sync
 python3 pr_watch.py
 python3 pr_watch.py --digest
 ```
-Expected: the first prints `16 checks, 0 failed` and exits `0` (offline, no network). `--sync` prints `autodiscover: +N positions` (exit `4` and `NOT QUERIED` means `gh` is down or rate limited, so the ledger is unverified). The bare run is the tick: it writes snapshots to `~/.pr_watch_state` and may send an alert through `alert_cmd`, so keep `alert_cmd` empty for the first run. The digest prints `harvest <date> ... N positions in the ledger` and exits `0`; on an empty ledger it still exits `0` with `0 positions`, so that alone proves nothing: require N above 0 and no `no snapshot yet` lines.
+Expected: the first reports `0 failed` and exits `0` (offline, no network). `--sync` prints `autodiscover: +N positions` (exit `4` and `NOT QUERIED` means `gh` is down or rate limited, so the ledger is unverified). The bare run is the tick: it writes snapshots to `~/.pr_watch_state` and may send an alert through `alert_cmd`, so keep `alert_cmd` empty for the first run. The digest prints `harvest <date> ... N positions in the ledger` and exits `0`; on an empty ledger it still exits `0` with `0 positions`, so that alone proves nothing: require N above 0 and no `no snapshot yet` lines.
 
 ### Uninstall / rollback
 - `pip uninstall pr-watch` if you used `pip install .`.
@@ -80,7 +81,7 @@ python3 pr_watch.py --digest                                       # harvest: wh
 
 The **tick** in [pr_watch.py](pr_watch.py) snapshots every registered position and alerts on: new comments and reviews, changed review verdicts, label changes, new commits, CI conclusion changes, title changes, merge/close. Deleted comments and other exotic transitions are deliberately out of scope.
 
-The tick also auto-discovers your open PRs via `gh search prs --author`, so a PR opened from another machine still lands in the ledger kept by [pr_watch.py](pr_watch.py).
+The tick and `--sync` auto-discover your open PRs via `gh search prs --author`, so a PR opened from another machine still lands in the ledger kept by [pr_watch.py](pr_watch.py). With `"sync_issues": true`, they also run `gh search issues --author` and add open issues to the same ledger. Issue discovery is off by default because each extra position costs API calls on every tick. Each query is limited to 100 results; reaching that limit prints a warning that the result may be truncated.
 
 The **digest** reads only saved snapshots (0 network calls) and splits the ledger into:
 

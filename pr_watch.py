@@ -21,7 +21,8 @@ Three commands:
                                       #   closed        (merged / closed)
 
 The tick also auto-discovers your open PRs (`gh search prs --author ...`) so a PR
-opened from another machine or session still lands in the ledger.
+opened from another machine or session still lands in the ledger. Set sync_issues
+to true to also discover open issues with `gh search issues --author ...`.
 
 Design notes:
 - Snapshots store only ids/authors/dates of comments, never bodies: external text
@@ -38,6 +39,7 @@ Config (JSON, first found wins: $PR_WATCH_CONFIG, ./pr_watch.json, ~/.pr_watch.j
 
   {
     "authors": ["your-github-login"],        // for --sync and digest "ours" test
+    "sync_issues": false,                   // opt in to issue discovery (extra API calls)
     "grave_days": 3,                         // silence threshold for graves
     "alert_cmd": "mail -s pr-watch me@x.io",  // optional; alert text on stdin
     "prs": [ {"repo": "owner/name", "number": 123}, ... ]
@@ -322,32 +324,40 @@ def cmd_add(argv):
 
 
 def cmd_sync(cfg, path, dry=False):
-    """Self-feeding: ask GitHub for all open PRs by the configured authors and add
-    the missing ones. A hand-maintained list is hope, not a rail — in our own use
+    """Self-feeding: find open PRs (and opt-in issues) by the configured authors
+    and add missing ones. A hand-maintained list is hope, not a rail — in our own use
     28 of 36 live positions were missing before this existed. Returns count added,
-    or -1 if NO author could be queried (so '0 new' can't masquerade as 'checked')."""
+    or -1 if NO query succeeded (so '0 new' can't masquerade as 'checked')."""
     authors = cfg.get("authors") or []
     if not authors:
         return 0
+    kinds = ("prs", "issues") if cfg.get("sync_issues", False) else ("prs",)
+    limit = 100
     found, added, asked = set(), 0, 0
     for author in authors:
-        try:
-            r = subprocess.run(
-                ["gh", "search", "prs", "--author", author, "--state", "open",
-                 "--limit", "100", "--json", "number,repository"],
-                capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=GH_TIMEOUT)
-            if r.returncode != 0:
-                # an empty stdout on failure must not count as "queried clean"
-                raise RuntimeError("gh search exit %s: %s"
-                                   % (r.returncode, (r.stderr or "")[:120].strip()))
-            for row in json.loads(r.stdout or "[]"):
-                found.add((row["repository"]["nameWithOwner"], int(row["number"])))
-            asked += 1
-        except Exception as exc:
-            log("[!] autodiscover: author %s not queried: %s" % (author, str(exc)[:120]))
+        for kind in kinds:
+            try:
+                r = subprocess.run(
+                    ["gh", "search", kind, "--author", author, "--state", "open",
+                     "--limit", str(limit), "--json", "number,repository"],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=GH_TIMEOUT)
+                if r.returncode != 0:
+                    # an empty stdout on failure must not count as "queried clean"
+                    raise RuntimeError("gh search exit %s: %s"
+                                       % (r.returncode, (r.stderr or "")[:120].strip()))
+                rows = json.loads(r.stdout or "[]")
+                if len(rows) >= limit:
+                    log("[!] autodiscover: %s for author %s reached %d results; "
+                        "results may be truncated" % (kind, author, limit))
+                for row in rows:
+                    found.add((row["repository"]["nameWithOwner"], int(row["number"])))
+                asked += 1
+            except Exception as exc:
+                log("[!] autodiscover: %s for author %s not queried: %s"
+                    % (kind, author, str(exc)[:120]))
     if not asked:
-        log("[!] autodiscover: no author queried — the ledger was NOT verified")
+        log("[!] autodiscover: no query succeeded — the ledger was NOT verified")
         return -1
     have = {(p["repo"], int(p["number"])) for p in cfg.get("prs", [])
             if p.get("repo") and p.get("number")}
@@ -440,14 +450,15 @@ USAGE = """pr-watch - outbound ledger + daily harvest digest for YOUR PRs and is
 in OTHER people's repos. Needs the `gh` CLI. Zero LLM calls, no API key.
 
   pr-watch                            tick: snapshot every registered position,
-                                      autodiscover your own open PRs, alert on change
-  pr-watch --sync                     autodiscover only, then stop
+                                      autodiscover open PRs (+ opt-in issues), alert on change
+  pr-watch --sync                     autodiscover PRs (+ opt-in issues), then stop
   pr-watch --add <url> [--note TEXT]  register a PR or issue by URL
   pr-watch --digest [--send]          harvest from saved snapshots (0 network calls)
   pr-watch --dry-run                  do not write anything
   pr-watch --help                     this text
 
 Config: $PR_WATCH_CONFIG, else ./pr_watch.json, else ~/.pr_watch.json
+Set "sync_issues": true to also discover open issues (extra API calls per tick).
 Docs:   https://github.com/tonydzi/pr-watch"""
 
 # Flags main() itself understands. An unknown flag must NOT fall through to the tick:

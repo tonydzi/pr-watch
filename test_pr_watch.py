@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for pr_watch.py — no network, no gh. Run: python3 test_pr_watch.py"""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 import shlex
@@ -8,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "pr_watch.py")
@@ -216,6 +219,74 @@ raise SystemExit(pw.main())
           and "UnicodeEncodeError" not in err)
     check("cp1252 emoji tick: snapshot saved with new label",
           emoji_label in snap1.get("labels", []))
+
+    # 9. Autodiscovery is offline here: canned gh output, never a live query.
+    pr_row = {"repository": {"nameWithOwner": "o/r"}, "number": 1}
+    issue_row = {"repository": {"nameWithOwner": "o/r"}, "number": 2}
+    responses = {"prs": [pr_row], "issues": [issue_row]}
+    calls = []
+
+    def fake_search(args, **kwargs):
+        kind = args[2]
+        calls.append((args[args.index("--author") + 1], kind))
+        response = responses[kind]
+        if isinstance(response, Exception):
+            raise response
+        return subprocess.CompletedProcess(args, 0, json.dumps(response), "")
+
+    def sync_case(options=None, dry=False):
+        cfg = {"authors": ["me"], "prs": []}
+        cfg.update(options or {})
+        json.dump(cfg, open(cfg_path, "w"))
+        before = open(cfg_path, "rb").read()
+        calls.clear()
+        output = io.StringIO()
+        with patch.object(pw.subprocess, "run", side_effect=fake_search), redirect_stdout(output):
+            count = pw.cmd_sync(cfg, cfg_path, dry=dry)
+        after = open(cfg_path, "rb").read()
+        return count, json.loads(after), output.getvalue(), before == after
+
+    for options in ({}, {"sync_issues": False}):
+        count, saved, output, unchanged = sync_case(options)
+        check("sync: PR-only when sync_issues is %s" % options.get("sync_issues", "absent"),
+              count == 1 and calls == [("me", "prs")]
+              and [p["number"] for p in saved["prs"]] == [1])
+
+    count, saved, output, unchanged = sync_case({"sync_issues": True, "authors": ["me", "other"]})
+    check("sync: opt-in queries both kinds for each author and dedupes",
+          count == 2 and calls == [("me", "prs"), ("me", "issues"),
+                                   ("other", "prs"), ("other", "issues")]
+          and [(p["repo"], p["number"], p["by"]) for p in saved["prs"]]
+          == [("o/r", 1, "autodiscover"), ("o/r", 2, "autodiscover")])
+    check("sync: below-limit results do not warn", "truncated" not in output)
+
+    count, saved, output, unchanged = sync_case({
+        "sync_issues": True, "prs": [{"repo": "o/r", "number": 1, "note": "keep"}]})
+    check("sync: existing position is preserved without duplication",
+          count == 1 and len(saved["prs"]) == 2 and saved["prs"][0]["note"] == "keep")
+    count, saved, output, unchanged = sync_case({"sync_issues": True}, dry=True)
+    check("sync: dry-run previews PRs and issues without saving",
+          count == 2 and unchanged and saved["prs"] == []
+          and "o/r#1" in output and "o/r#2" in output)
+
+    for kind in ("prs", "issues"):
+        responses = {"prs": [], "issues": []}
+        responses[kind] = [{"repository": {"nameWithOwner": "o/r"}, "number": n}
+                           for n in range(1, 101)]
+        count, saved, output, unchanged = sync_case({"sync_issues": True})
+        check("sync: capped %s query warns and keeps results" % kind,
+              count == 100 and len(saved["prs"]) == 100
+              and kind in output and "100" in output and "truncated" in output)
+
+    responses = {"prs": [pr_row], "issues": RuntimeError("query unavailable")}
+    count, saved, output, unchanged = sync_case({"sync_issues": True})
+    check("sync: a failed issue query keeps PR results and names the failure",
+          count == 1 and len(saved["prs"]) == 1
+          and "issues" in output and "query unavailable" in output)
+    responses["prs"] = RuntimeError("query unavailable")
+    count, saved, output, unchanged = sync_case({"sync_issues": True})
+    check("sync: all queries failing leaves the ledger unverified",
+          count == -1 and unchanged and "NOT verified" in output)
 
     shutil.rmtree(tmp, ignore_errors=True)
     print("\n%d checks, %d failed" % (total[0], len(fails)))
